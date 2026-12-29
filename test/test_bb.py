@@ -254,6 +254,124 @@ class TestModule(unittest.TestCase):
 
         return True
 
+    def test_zero_size_box_filtering_preserves_alignment(self):
+        from deep_sort_realtime.deepsort_tracker import DeepSort
+        import numpy as np
+
+        detections = [
+            ([0, 50, 0, 60], 0.9, "zero_w"),
+            ([100, 100, 40, 80], 0.9, "person"),
+            ([200, 100, 50, 0], 0.9, "zero_h"),
+            ([300, 100, 80, 40], 0.9, "car"),
+            ([400, 100, -10, 40], 0.9, "neg_w"),
+        ]
+        embeds = [
+            np.array([1.0, 0.0, 0.0, 0.0, 0.0]),
+            np.array([0.0, 1.0, 0.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 1.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 0.0, 1.0, 0.0]),
+            np.array([0.0, 0.0, 0.0, 0.0, 1.0]),
+        ]
+        others = [
+            "data of zero_w",
+            "data of person",
+            "data of zero_h",
+            "data of car",
+            "data of neg_w",
+        ]
+        masks = [np.full((4, 4), i) for i in range(5)]
+
+        tracker = DeepSort(embedder=None)
+        tracks = tracker.update_tracks(
+            detections, embeds=embeds, others=others, instance_masks=masks
+        )
+
+        self.assertEqual(len(tracks), 2)
+        tracks_by_class = {t.get_det_class(): t for t in tracks}
+        self.assertEqual(set(tracks_by_class.keys()), {"person", "car"})
+
+        np.testing.assert_allclose(tracks_by_class["person"].get_feature(), embeds[1])
+        self.assertEqual(tracks_by_class["person"].get_det_supplementary(), "data of person")
+        self.assertEqual(tracks_by_class["person"].get_instance_mask()[0, 0], 1)
+
+        np.testing.assert_allclose(tracks_by_class["car"].get_feature(), embeds[3])
+        self.assertEqual(tracks_by_class["car"].get_det_supplementary(), "data of car")
+        self.assertEqual(tracks_by_class["car"].get_instance_mask()[0, 0], 3)
+
+    def test_zero_size_box_filtering_with_embedder_and_masks(self):
+        from deep_sort_realtime.deepsort_tracker import DeepSort
+        import numpy as np
+
+        class DummyEmbedder:
+            def __init__(self):
+                self.received_crops = []
+
+            def predict(self, crops):
+                self.received_crops = crops
+                return [np.array([float(c.mean()), 1.0]) for c in crops]
+
+        frame = np.full((100, 100, 3), 200, dtype=np.uint8)
+        mask_zero_box = np.zeros((100, 100), dtype=bool)
+        mask_valid_box = np.ones((100, 100), dtype=bool)
+
+        detections = [
+            ([0, 10, 0, 20], 0.9, "edge"),
+            ([10, 10, 20, 20], 0.9, "person"),
+        ]
+        others = ["edge_meta", "person_meta"]
+
+        tracker = DeepSort(embedder=None)
+        dummy_embedder = DummyEmbedder()
+        tracker.embedder = dummy_embedder
+
+        tracks = tracker.update_tracks(
+            detections,
+            frame=frame,
+            others=others,
+            instance_masks=[mask_zero_box, mask_valid_box],
+        )
+
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(len(dummy_embedder.received_crops), 1)
+        # If mask_valid_box (all True) was used, all crop pixels stay 200 (not background fill)
+        np.testing.assert_array_equal(dummy_embedder.received_crops[0], np.full((20, 20, 3), 200, dtype=np.uint8))
+        self.assertEqual(tracks[0].get_det_class(), "person")
+        self.assertEqual(tracks[0].get_det_supplementary(), "person_meta")
+        self.assertIs(tracks[0].get_instance_mask(), mask_valid_box)
+
+    def test_zero_size_box_filtering_non_iterable_others_and_all_filtered(self):
+        from deep_sort_realtime.deepsort_tracker import DeepSort
+        import numpy as np
+
+        tracker = DeepSort(embedder=None)
+        detections = [
+            ([0, 50, 0, 60], 0.9, "edge"),
+            ([100, 100, 40, 80], 0.9, "person"),
+        ]
+        embeds = [np.array([1.0, 0.0]), np.array([0.0, 1.0])]
+        tracks = tracker.update_tracks(detections, embeds=embeds, others=42)
+
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0].get_det_class(), "person")
+        np.testing.assert_allclose(tracks[0].get_feature(), embeds[1])
+        self.assertEqual(tracks[0].get_det_supplementary(), 42)
+
+        # When every detection is filtered out, embedder.predict should not be called
+        class FailEmbedder:
+            def predict(self, crops):
+                raise AssertionError("embedder.predict should not be called for empty detections")
+
+        tracker_all_zero = DeepSort(embedder=None)
+        tracker_all_zero.embedder = FailEmbedder()
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        tracks_empty = tracker_all_zero.update_tracks(
+            [([0, 0, 0, 50], 0.9, "edge"), ([10, 10, 20, 0], 0.8, "edge2")],
+            frame=frame,
+            others=["a", "b"],
+            instance_masks=[np.zeros((100, 100), dtype=bool)] * 2,
+        )
+        self.assertEqual(tracks_empty, [])
+
 
 if __name__ == "__main__":
     unittest.main()
