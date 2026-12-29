@@ -193,13 +193,24 @@ class DeepSort(object):
         if len(raw_detections) > 0: 
             if not self.polygon:
                 assert len(raw_detections[0][0])==4
-                raw_detections = [d for d in raw_detections if d[0][2] > 0 and d[0][3] > 0]
+                valid_mask = [d[0][2] > 0 and d[0][3] > 0 for d in raw_detections]
+                if any(valid_mask):
+                    if not all(valid_mask):
+                        raw_detections = [d for d, keep in zip(raw_detections, valid_mask) if keep]
+                        if embeds is not None:
+                            embeds = [e for e, keep in zip(embeds, valid_mask) if keep]
+                        if isinstance(others, Iterable):
+                            others = [o for o, keep in zip(others, valid_mask) if keep]
+                        if isinstance(instance_masks, Iterable):
+                            instance_masks = [m for m, keep in zip(instance_masks, valid_mask) if keep]
 
-                if embeds is None:
-                    embeds = self.generate_embeds(frame, raw_detections, instance_masks=instance_masks)
+                    if embeds is None:
+                        embeds = self.generate_embeds(frame, raw_detections, instance_masks=instance_masks)
 
-                # Proper deep sort detection objects that consist of bbox, confidence and embedding.
-                detections = self.create_detections(raw_detections, embeds, instance_masks=instance_masks, others=others)
+                    # Proper deep sort detection objects that consist of bbox, confidence and embedding.
+                    detections = self.create_detections(raw_detections, embeds, instance_masks=instance_masks, others=others)
+                else:
+                    detections = []
             else:
                 polygons, bounding_rects = self.process_polygons(raw_detections[0])
 
